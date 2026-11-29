@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 	amqp "github.com/rabbitmq/amqp091-go"
 )
 
@@ -385,5 +386,102 @@ func TestRejectedPatchCreatesNoTask(t *testing.T) {
 	after := len(tasksOf(t, tenant.ID))
 	if after != before {
 		t.Fatalf("rejected patch created a task: before %d after %d", before, after)
+	}
+}
+
+// postCreate sends one create request with a key. A 409 means another request
+// with the same key still runs, so this client waits and retries.
+func postCreate(t *testing.T, apiURL, key string, payload []byte) (int, []byte) {
+	t.Helper()
+	for attempt := 0; attempt < 20; attempt++ {
+		req, err := http.NewRequest(http.MethodPost, apiURL+"/v1/tenants", bytes.NewReader(payload))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Idempotency-Key", key)
+
+		client := &http.Client{Timeout: 15 * time.Second}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.StatusCode == http.StatusConflict {
+			time.Sleep(200 * time.Millisecond)
+			continue
+		}
+		return resp.StatusCode, body
+	}
+	t.Fatal("still 409 after 20 attempts")
+	return 0, nil
+}
+
+func TestCreateTenantIdempotent(t *testing.T) {
+	requireStack(t)
+
+	dbURL := os.Getenv("DATABASE_URL")
+	if dbURL == "" {
+		t.Skip("set DATABASE_URL to check the stored rows")
+	}
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, dbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+
+	slug := newSlug()
+	key := "idem-" + slug
+	payload := []byte(`{"slug":"` + slug + `","name":"Idem Inc"}`)
+
+	const racers = 20
+	codes := make([]int, racers)
+	bodies := make([][]byte, racers)
+
+	var wg sync.WaitGroup
+	for i := 0; i < racers; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			codes[i], bodies[i] = postCreate(t, apiBase, key, payload)
+		}(i)
+	}
+	wg.Wait()
+
+	for i := 0; i < racers; i++ {
+		if codes[i] != http.StatusAccepted {
+			t.Fatalf("call %d: status %d, want 202", i, codes[i])
+		}
+		if !bytes.Equal(bodies[i], bodies[0]) {
+			t.Fatalf("call %d: body differs from call 0", i)
+		}
+	}
+
+	var tenants, tasks, keys int
+	if err := pool.QueryRow(ctx,
+		`SELECT count(*) FROM tenants WHERE slug = $1`, slug).Scan(&tenants); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx,
+		`SELECT count(*) FROM tasks t JOIN tenants n ON n.id = t.tenant_id WHERE n.slug = $1`,
+		slug).Scan(&tasks); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx,
+		`SELECT count(*) FROM idempotency_keys WHERE key = $1`, key).Scan(&keys); err != nil {
+		t.Fatal(err)
+	}
+	if tenants != 1 || tasks != 1 || keys != 1 {
+		t.Fatalf("tenants=%d tasks=%d keys=%d, want 1/1/1", tenants, tasks, keys)
+	}
+
+	code, _ := postCreate(t, apiBase, key, []byte(`{"slug":"other-`+slug+`","name":"Other"}`))
+	if code != http.StatusUnprocessableEntity {
+		t.Fatalf("different body: status %d, want 422", code)
 	}
 }
