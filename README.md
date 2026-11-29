@@ -257,3 +257,4 @@ Dockerfile                   one image, two binaries
 - Per-tenant rate limits and an idempotency key on `POST`.
 - Metrics (queue depth, task latency, failure rate) and tracing.
 - A retention policy for destroyed tenants and finished tasks.
+gofmt -w

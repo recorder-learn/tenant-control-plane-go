@@ -11,7 +11,7 @@ func getIdempotencyResponse(ctx context.Context, db DB, key string) (string, []b
 	var location string
 	var body []byte
 
-	err := db.QueryRow(ctx, `SELECT location, response_body FROM idempotency_keys WHERE keys = $1`, key).Scan(&location, &body)
+	err := db.QueryRow(ctx, `SELECT location, response_body FROM idempotency_keys WHERE key = $1`, key).Scan(&location, &body)
 
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil, nil

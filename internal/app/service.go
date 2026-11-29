@@ -89,7 +89,7 @@ func (s *Service) CreateTenant(ctx context.Context, slug, name string, idempoten
 		}
 
 		body = marshaled
-		location = "v1/tenants/" + tenant.ID.String()
+		location = "/v1/tenants/" + tenant.ID.String()
 
 		if idempotencyKey == "" {
 			return nil
