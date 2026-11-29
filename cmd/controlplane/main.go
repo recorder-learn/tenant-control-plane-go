@@ -11,7 +11,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/aashishGithub/tenant-control-plane-go/internal/app"
+	"github.com/recorder-learn/tenant-control-plane-go/internal/app"
 )
 
 func main() {

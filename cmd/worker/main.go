@@ -12,9 +12,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/aashishGithub/tenant-control-plane-go/internal/app"
 	"github.com/google/uuid"
 	amqp "github.com/rabbitmq/amqp091-go"
+	"github.com/recorder-learn/tenant-control-plane-go/internal/app"
 )
 
 func main() {
