@@ -1,4 +1,4 @@
-module github.com/aashishGithub/tenant-control-plane-go
+module github.com/recorder-learn/tenant-control-plane-go
 
 go 1.25.0
 
