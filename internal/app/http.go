@@ -42,13 +42,15 @@ func (a *API) handleTenants(w http.ResponseWriter, r *http.Request) {
 		if !a.decode(w, r, &req) {
 			return
 		}
-		tenant, task, err := a.svc.CreateTenant(r.Context(), req.Slug, req.Name)
+		location, body, err := a.svc.CreateTenant(r.Context(), req.Slug, req.Name, r.Header.Get("Idempotency-Key"))
 		if err != nil {
 			a.writeError(w, r, err)
 			return
 		}
-		w.Header().Set("Location", "/v1/tenants/"+tenant.ID.String())
-		a.writeJSON(w, http.StatusAccepted, tenantTaskResponse{Tenant: tenant, Task: task})
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Location", location)
+		w.WriteHeader(http.StatusAccepted)
+		w.Write(body)
 
 	case http.MethodGet:
 		limit, offset, err := pageParams(r)
