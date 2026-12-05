@@ -207,6 +207,12 @@ docker compose run --rm worker --duplicate --reorder
 
 # Failure path: tenant becomes failed, DELETE still works from failed.
 docker compose run --rm worker --fail-rate=1
+
+$Run the tests
+docker compose --profile tools run --rm check go test -race -v -run 'TestCreateTenant' ./internal/app
+
+#Run the full quality check (format, vet, and tests)
+docker compose --profile tools run --rm check go test -race -v -run 'TestCreateTenant' ./internal/app
 ```
 
 (The `worker` service already runs; `docker compose run` starts an extra
