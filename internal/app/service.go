@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 
@@ -34,12 +35,12 @@ func (s *Service) Ping(ctx context.Context) error {
 	return s.store.ping(ctx)
 }
 
-func (s *Service) CreateTenant(ctx context.Context, slug, name string) (Tenant, Task, error) {
+func (s *Service) CreateTenant(ctx context.Context, slug, name, idemKey string) (string, []byte, error) {
 	if err := validateSlug(slug); err != nil {
-		return Tenant{}, Task{}, err
+		return "", nil, err
 	}
 	if err := validateName(name); err != nil {
-		return Tenant{}, Task{}, err
+		return "", nil, err
 	}
 
 	tenant := Tenant{
@@ -56,19 +57,44 @@ func (s *Service) CreateTenant(ctx context.Context, slug, name string) (Tenant, 
 		Status:   TaskAccepted,
 	}
 
+	var location string
+	var body []byte
+
 	err := s.store.withTx(ctx, func(db DB) error {
+		if idemKey != "" {
+			storedLoc, storedBody, lookupErr := getIdempotencyResponse(ctx, db, idemKey)
+			if lookupErr != nil {
+				return lookupErr
+			}
+			if storedBody != nil {
+				location, body = storedLoc, storedBody
+				return nil
+			}
+		}
 		if err := insertTenant(ctx, db, &tenant); err != nil {
 			return err
 		}
-		return insertTask(ctx, db, &task)
+		if err := insertTask(ctx, db, &task); err != nil {
+			return err
+		}
+		marshaled, marshalErr := json.Marshal(tenantTaskResponse{Tenant: tenant, Task: task})
+		if marshalErr != nil {
+			return marshalErr
+		}
+		body = marshaled
+		location = "/v1/tenants/" + tenant.ID.String()
+		if idemKey == "" {
+			return nil
+		}
+		return putIdempotencyResponse(ctx, db, idemKey, location, body)
 	})
 	if err != nil {
 		if isUniqueViolation(err) {
-			return Tenant{}, Task{}, tenantAlreadyExists(slug)
+			return "", nil, tenantAlreadyExists(slug)
 		}
-		return Tenant{}, Task{}, err
+		return "", nil, err
 	}
-	return tenant, task, nil
+	return location, body, nil
 }
 
 func (s *Service) UpdateTenant(ctx context.Context, id uuid.UUID, name string, version int64) (Tenant, Task, error) {
