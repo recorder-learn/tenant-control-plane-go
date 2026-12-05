@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -35,20 +36,37 @@ func (a *API) Handler() http.Handler {
 func (a *API) handleTenants(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodPost:
+		raw, err := io.ReadAll(r.Body)
+		if err != nil {
+			a.writeError(w, r, validationError("unreadable body"))
+			return
+		}
 		var req struct {
 			Slug string `json:"slug"`
 			Name string `json:"name"`
 		}
-		if !a.decode(w, r, &req) {
+		if err := json.Unmarshal(raw, &req); err != nil {
+			a.writeError(w, r, validationError("invalid JSON body"))
 			return
 		}
-		tenant, task, err := a.svc.CreateTenant(r.Context(), req.Slug, req.Name)
-		if err != nil {
+		tenant, body, err := a.svc.CreateTenant(
+			r.Context(), req.Slug, req.Name, r.Header.Get("Idempotency-Key"), raw)
+		switch {
+		case errors.Is(err, ErrIdempotencyInFlight):
+			w.Header().Set("Retry-After", "1")
+			a.writeError(w, r, newAppError(http.StatusConflict,
+				"idempotency_key_in_progress", "a request with this key is still running"))
+		case errors.Is(err, ErrIdempotencyMismatch):
+			a.writeError(w, r, newAppError(http.StatusUnprocessableEntity,
+				"idempotency_key_reuse", "this key was already used with a different body"))
+		case err != nil:
 			a.writeError(w, r, err)
-			return
+		default:
+			w.Header().Set("Location", "/v1/tenants/"+tenant.ID.String())
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = w.Write(body)
 		}
-		w.Header().Set("Location", "/v1/tenants/"+tenant.ID.String())
-		a.writeJSON(w, http.StatusAccepted, tenantTaskResponse{Tenant: tenant, Task: task})
 
 	case http.MethodGet:
 		limit, offset, err := pageParams(r)

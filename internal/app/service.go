@@ -2,8 +2,10 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
+	"net/http"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -34,41 +36,98 @@ func (s *Service) Ping(ctx context.Context) error {
 	return s.store.ping(ctx)
 }
 
-func (s *Service) CreateTenant(ctx context.Context, slug, name string) (Tenant, Task, error) {
+// CreateTenant makes the tenant and its deploy task in one transaction. When
+// idemKey is set, the key, the tenant and the task commit together, and the
+// stored response body is replayed on a retry.
+func (s *Service) CreateTenant(
+	ctx context.Context,
+	slug, name, idemKey string,
+	rawBody []byte,
+) (Tenant, []byte, error) {
 	if err := validateSlug(slug); err != nil {
-		return Tenant{}, Task{}, err
+		return Tenant{}, nil, err
 	}
 	if err := validateName(name); err != nil {
-		return Tenant{}, Task{}, err
+		return Tenant{}, nil, err
 	}
 
-	tenant := Tenant{
-		ID:      uuid.New(),
-		Slug:    slug,
-		Name:    name,
-		Status:  TenantProvisioning,
-		Version: 1,
-	}
-	task := Task{
-		ID:       uuid.New(),
-		TenantID: tenant.ID,
-		Type:     TaskDeploy,
-		Status:   TaskAccepted,
-	}
+	var tenant Tenant
+	var body []byte
+	hash := HashRequest(rawBody)
 
 	err := s.store.withTx(ctx, func(db DB) error {
+		if idemKey != "" {
+			ok, err := lockIdempotencyKey(ctx, db, idemKey)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return ErrIdempotencyInFlight
+			}
+			if err := expireIdempotencyKey(ctx, db, idemKey); err != nil {
+				return err
+			}
+			rec, err := getIdempotencyRecord(ctx, db, idemKey)
+			if err != nil {
+				return err
+			}
+			if rec != nil {
+				if rec.RequestHash != hash {
+					return ErrIdempotencyMismatch
+				}
+				var stored tenantTaskResponse
+				if err := json.Unmarshal(rec.ResponseBody, &stored); err != nil {
+					return err
+				}
+				tenant, body = stored.Tenant, rec.ResponseBody
+				return nil
+			}
+		}
+
+		tenant = Tenant{
+			ID:      uuid.New(),
+			Slug:    slug,
+			Name:    name,
+			Status:  TenantProvisioning,
+			Version: 1,
+		}
+		task := Task{
+			ID:       uuid.New(),
+			TenantID: tenant.ID,
+			Type:     TaskDeploy,
+			Status:   TaskAccepted,
+		}
+
 		if err := insertTenant(ctx, db, &tenant); err != nil {
 			return err
 		}
-		return insertTask(ctx, db, &task)
+		if err := insertTask(ctx, db, &task); err != nil {
+			return err
+		}
+
+		raw, err := json.Marshal(tenantTaskResponse{Tenant: tenant, Task: task})
+		if err != nil {
+			return err
+		}
+		body = raw
+
+		if idemKey == "" {
+			return nil
+		}
+		return putIdempotencyRecord(ctx, db, IdempotencyRecord{
+			Key:          idemKey,
+			RequestHash:  hash,
+			StatusCode:   http.StatusAccepted,
+			ResponseBody: body,
+		})
 	})
 	if err != nil {
 		if isUniqueViolation(err) {
-			return Tenant{}, Task{}, tenantAlreadyExists(slug)
+			return Tenant{}, nil, tenantAlreadyExists(slug)
 		}
-		return Tenant{}, Task{}, err
+		return Tenant{}, nil, err
 	}
-	return tenant, task, nil
+	return tenant, body, nil
 }
 
 func (s *Service) UpdateTenant(ctx context.Context, id uuid.UUID, name string, version int64) (Tenant, Task, error) {

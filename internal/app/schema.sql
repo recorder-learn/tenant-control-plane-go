@@ -31,3 +31,15 @@ CREATE INDEX IF NOT EXISTS tasks_unpublished ON tasks (id) WHERE published_at IS
 CREATE INDEX IF NOT EXISTS tasks_tenant ON tasks (tenant_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS tenants_created ON tenants (created_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS tasks_created ON tasks (created_at DESC, id DESC);
+
+-- One row per idempotency key. The row is written in the same transaction as
+-- the tenant and the task, so a row exists only when the work committed.
+CREATE TABLE IF NOT EXISTS idempotency_keys (
+    key           text        PRIMARY KEY,
+    request_hash  text        NOT NULL,
+    status_code   integer     NOT NULL,
+    response_body bytea       NOT NULL,
+    created_at    timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idempotency_keys_created_at ON idempotency_keys (created_at);
