@@ -31,3 +31,10 @@ CREATE INDEX IF NOT EXISTS tasks_unpublished ON tasks (id) WHERE published_at IS
 CREATE INDEX IF NOT EXISTS tasks_tenant ON tasks (tenant_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS tenants_created ON tenants (created_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS tasks_created ON tasks (created_at DESC, id DESC);
+
+CREATE TABLE IF NOT EXISTS idempotency_keys (
+    key           text PRIMARY KEY,
+    location      text NOT NULL,
+    response_body bytea NOT NULL,
+    created_at    timestamptz NOT NULL DEFAULT now()
+);
