@@ -257,6 +257,33 @@ compose.yaml                 the whole stack and the check profile
 Dockerfile                   one image, two binaries
 ```
 
+Step 9. Restart and replay
+bash
+docker compose restart controlplane
+
+Send the same key and body again with curl, using the slug and key that retry_check.sh printed:
+
+bash
+curl -i -X POST localhost:8080/v1/tenants -H 'Content-Type: application/json' -H 'Idempotency-Key: KEY_FROM_SCRIPT' -d '{"slug":"SLUG_FROM_SCRIPT","name":"Retry Demo"}'
+
+Say: "After the restart, the answer is still the same, because it is stored in Postgres."
+
+<!--Step 10. Count rows with psql-->
+bash
+docker compose exec postgres psql -U tenants -d tenants -c "select count(*) from tenants where slug = 'SLUG_FROM_SCRIPT';"
+bash
+
+docker compose exec postgres psql -U tenants -d tenants -c "select count(*) from tasks where tenant_id = (select id from tenants where slug = 'SLUG_FROM_SCRIPT');"
+bash
+
+docker compose exec postgres psql -U tenants -d tenants -c "select count(*) from idempotency_keys where key = 'KEY_FROM_SCRIPT';"
+<!--
+Say: "One tenant, one task, one key row."-->
+<!--
+Then send a request with no header and show 202. Say: "The old path still works."-->
+
+
+
 ## If I had another day
 
 - `LISTEN/NOTIFY` instead of polling for the outbox.
